@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rundgang.local/schema/tour-1.json",
+  "title": "360°-Rundgang (tour.json)",
+  "description": "Datenformat eines Rundgangs. Winkel in Grad. Plan-Koordinaten in Plan-Einheiten (= Pixel des Grundrisses, Ursprung oben links, y nach unten). Plan-Peilung: 0° = oben im Plan, im Uhrzeigersinn. Bild-Yaw: 0° = Bildmitte, positiv nach rechts. Es gilt: Plan-Peilung = Bild-Yaw + headingOffset.",
+  "type": "object",
+  "required": ["format", "version", "id", "title", "createdAt", "updatedAt", "startLocationId", "plans", "locations", "connections", "settings"],
+  "additionalProperties": false,
+  "properties": {
+    "format": { "const": "rundgang-tour" },
+    "version": { "type": "integer", "const": 1, "description": "Version des Datenformats. Neuere Versionen werden von älteren Programmen abgelehnt." },
+    "id": { "$ref": "#/$defs/id" },
+    "title": { "type": "string", "minLength": 1 },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "updatedAt": { "type": "string", "format": "date-time" },
+    "startLocationId": { "anyOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
+    "plans": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/plan" } },
+    "locations": { "type": "array", "items": { "$ref": "#/$defs/location" } },
+    "connections": { "type": "array", "items": { "$ref": "#/$defs/connection" } },
+    "settings": { "$ref": "#/$defs/settings" }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[a-z]_[a-z0-9]{4,32}$" },
+    "angle": { "type": "number", "minimum": 0, "exclusiveMaximum": 360 },
+    "point": { "type": "array", "prefixItems": [{ "type": "number" }, { "type": "number" }], "minItems": 2, "maxItems": 2 },
+    "path": { "type": "string", "pattern": "^(images|thumbs|plans)/[A-Za-z0-9._-]+$", "description": "Relativer Pfad innerhalb der .zip-Datei bzw. des Viewer-Pakets" },
+    "plan": {
+      "type": "object",
+      "required": ["id", "title", "image", "width", "height", "scale", "walls"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "title": { "type": "string" },
+        "image": { "anyOf": [{ "$ref": "#/$defs/path" }, { "type": "null" }], "description": "Grundriss (PNG/JPG/WebP; PDF wird beim Laden in PNG umgewandelt) oder null" },
+        "width": { "type": "number", "exclusiveMinimum": 0 },
+        "height": { "type": "number", "exclusiveMinimum": 0 },
+        "scale": {
+          "anyOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["a", "b", "meters"],
+              "additionalProperties": false,
+              "properties": { "a": { "$ref": "#/$defs/point" }, "b": { "$ref": "#/$defs/point" }, "meters": { "type": "number", "exclusiveMinimum": 0 } },
+              "description": "Massstab: zwei Punkte im Plan und ihre Distanz in Metern"
+            }
+          ]
+        },
+        "walls": {
+          "type": "array",
+          "description": "Wände als Strecken; Auto-Verbinden schlägt keine Verbindung vor, die eine Wand schneidet",
+          "items": { "type": "array", "prefixItems": [{ "$ref": "#/$defs/point" }, { "$ref": "#/$defs/point" }], "minItems": 2, "maxItems": 2 }
+        }
+      }
+    },
+    "view": {
+      "type": "object",
+      "required": ["yaw", "pitch"],
+      "additionalProperties": false,
+      "properties": {
+        "yaw": { "type": "number" },
+        "pitch": { "type": "number", "minimum": -90, "maximum": 90 },
+        "zoom": { "type": "number", "minimum": 0, "maximum": 100 }
+      }
+    },
+    "hotspot": {
+      "type": "object",
+      "required": ["id", "yaw", "pitch", "title", "text", "link"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "yaw": { "type": "number" },
+        "pitch": { "type": "number", "minimum": -90, "maximum": 90 },
+        "title": { "type": "string" },
+        "text": { "type": "string" },
+        "link": { "anyOf": [{ "type": "string", "pattern": "^(https?|mailto):" }, { "type": "null" }] }
+      }
+    },
+    "location": {
+      "type": "object",
+      "required": ["id", "slug", "title", "image", "thumb", "imageWidth", "imageHeight", "source", "planId", "position", "headingOffset", "startView", "hotspots", "order"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "slug": { "anyOf": [{ "type": "string", "pattern": "^[a-z0-9-]+$" }, { "type": "null" }], "description": "optionaler lesbarer Name für Deep-Links (#slug)" },
+        "title": { "type": "string" },
+        "image": { "$ref": "#/$defs/path", "description": "Viewer-Version (max. 8192 px breit)" },
+        "thumb": { "$ref": "#/$defs/path", "description": "Vorschaubild 480×240 px" },
+        "imageWidth": { "type": "integer", "minimum": 1 },
+        "imageHeight": { "type": "integer", "minimum": 1 },
+        "source": {
+          "type": "object",
+          "required": ["fileName", "width", "height", "capturedAt", "poseHeading"],
+          "additionalProperties": false,
+          "properties": {
+            "fileName": { "type": "string" },
+            "width": { "type": "integer", "minimum": 1 },
+            "height": { "type": "integer", "minimum": 1 },
+            "capturedAt": { "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }] },
+            "poseHeading": { "anyOf": [{ "$ref": "#/$defs/angle" }, { "type": "null" }], "description": "GPano:PoseHeadingDegrees aus den XMP-Metadaten" }
+          }
+        },
+        "planId": { "anyOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
+        "position": {
+          "anyOf": [
+            { "type": "null" },
+            { "type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": { "x": { "type": "number" }, "y": { "type": "number" } } }
+          ]
+        },
+        "headingOffset": { "$ref": "#/$defs/angle", "description": "Plan-Peilung, in die die Bildmitte zeigt (Nordausrichtung)" },
+        "startView": { "anyOf": [{ "$ref": "#/$defs/view" }, { "type": "null" }] },
+        "hotspots": { "type": "array", "items": { "$ref": "#/$defs/hotspot" } },
+        "order": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "connection": {
+      "type": "object",
+      "required": ["id", "a", "b", "yawOverride", "auto"],
+      "additionalProperties": false,
+      "description": "Ungerichtete Verbindung: erzeugt immer einen Pfeil in a (→ b) und einen in b (→ a).",
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "a": { "$ref": "#/$defs/id" },
+        "b": { "$ref": "#/$defs/id" },
+        "yawOverride": {
+          "type": "object",
+          "description": "Feinkorrektur: Bild-Yaw des Pfeils, pro Ausgangs-Standort (Schlüssel = Standort-ID)",
+          "propertyNames": { "$ref": "#/$defs/id" },
+          "additionalProperties": { "$ref": "#/$defs/angle" }
+        },
+        "auto": { "type": "boolean", "description": "durch «Auto-Verbinden» erzeugt" }
+      }
+    },
+    "settings": {
+      "type": "object",
+      "required": ["autoConnectMaxMeters", "autoConnectMaxPercent", "transitionMs", "autorotate"],
+      "additionalProperties": false,
+      "properties": {
+        "autoConnectMaxMeters": { "type": "number", "exclusiveMinimum": 0 },
+        "autoConnectMaxPercent": { "type": "number", "exclusiveMinimum": 0 },
+        "transitionMs": { "type": "integer", "minimum": 0, "maximum": 3000 },
+        "autorotate": { "type": "boolean" }
+      }
+    }
+  }
+}

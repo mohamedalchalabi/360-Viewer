@@ -1,0 +1,40 @@
+{
+  "name": "rundgang",
+  "version": "1.0.0",
+  "private": true,
+  "description": "360°-Rundgänge für Technikräume – lokal im Browser, ohne Upload",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build:viewer": "vite build -c vite.viewer.config.ts",
+    "build:app": "vite build",
+    "build:single": "vite build -c vite.single.config.ts && node -e \"require('fs').renameSync('dist-single/index.html','dist-single/rundgang.html')\"",
+    "build": "npm run build:viewer && npm run build:app && npm run build:single",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@photo-sphere-viewer/autorotate-plugin": "5.15.1",
+    "@photo-sphere-viewer/core": "5.15.1",
+    "@photo-sphere-viewer/gallery-plugin": "5.15.1",
+    "@photo-sphere-viewer/markers-plugin": "5.15.1",
+    "@photo-sphere-viewer/virtual-tour-plugin": "5.15.1",
+    "fflate": "^0.8.4",
+    "idb": "^8.0.4",
+    "pdfjs-dist": "^6.5.438",
+    "three": "0.185.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@types/three": "^0.185.0",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
+    "fake-indexeddb": "^6.2.9",
+    "jsdom": "^31.0.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vite-plugin-singlefile": "^2.3.4",
+    "vitest": "^5.1.2"
+  }
+}
