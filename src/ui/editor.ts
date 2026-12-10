@@ -122,7 +122,7 @@ export class Editor implements EditorCtx {
       b.addEventListener('click', () => this.setMode(m));
       modeSwitch.append(b);
     }
-    const header = h('header', { class: 'rg-topbar' },
+    const header = h('header', { class: 'rg-topbar rg-topbar-editor' },
       h('button', { type: 'button', class: 'rg-btn rg-btn-ghost', title: 'Zur Übersicht aller Rundgänge', onclick: () => this.app.showProjects() }, icon('folder'), h('span', { class: 'rg-hide-sm' }, 'Rundgänge')),
       h('div', { class: 'rg-titlewrap' }, this.titleInput, h('span', { class: 'rg-edit-only rg-states' }, this.fileState, this.saveState)),
       h('div', { class: 'rg-spacer' }),

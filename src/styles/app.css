@@ -375,7 +375,7 @@ progress { width: 100%; height: 10px; accent-color: var(--c-primary); }
 /* Kopfzeile: Knöpfe behalten ihre Grösse, der Titelbereich schrumpft */
 .rg-topbar > * { flex-shrink: 0; }
 .rg-topbar > .rg-titlewrap { flex: 1 1 auto; min-width: 0; overflow: hidden; }
-.rg-topbar > .rg-spacer { flex: 0 0 0; }
+.rg-topbar-editor > .rg-spacer { flex: 0 0 0; }
 .rg-title-input { flex: 0 1 22em; width: auto; min-width: 5em; }
 .rg-states { flex: 0 1 auto; overflow: hidden; }
 @media (max-width: 1400px) {
@@ -386,3 +386,7 @@ progress { width: 100%; height: 10px; accent-color: var(--c-primary); }
   .rg-states { display: none; }
   .rg-topbar .rg-hide-sm { display: none; }
 }
+
+.rg-db-blocked { z-index: 10000; }
+.rg-db-blocked .rg-progress-card p { margin: 8px 0 14px; line-height: 1.45; }
+.rg-error-box { border-color: var(--c-danger); text-align: left; }

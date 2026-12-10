@@ -43,6 +43,22 @@ export class ProjectList {
   }
 
   async render() {
+    try {
+      await this.renderInner();
+    } catch (e) {
+      this.list.replaceChildren(
+        h('div', { class: 'rg-dropzone-big rg-error-box', role: 'alert' },
+          h('h2', {}, 'Der Speicher des Browsers ist nicht verfügbar'),
+          h('p', {}, `Fehler: ${e instanceof Error ? e.message : String(e)}`),
+          h('p', {}, 'Mögliche Ursachen: privates Fenster (InPrivate/Inkognito), Speicher-Einstellungen des Browsers oder ein anderer Tab mit dem Rundgang-Tool. ' +
+            'Bitte andere Tabs schliessen und die Seite neu laden. Mit Microsoft Edge oder Google Chrome im normalen Fenster öffnen.'),
+          h('button', { type: 'button', class: 'rg-btn rg-btn-primary', onclick: () => location.reload() }, 'Seite neu laden'),
+        ),
+      );
+    }
+  }
+
+  private async renderInner() {
     for (const u of this.urls) URL.revokeObjectURL(u);
     this.urls = [];
     const tours = await listTours();

@@ -28,6 +28,20 @@ interface RundgangDB extends DBSchema {
 
 let dbPromise: Promise<IDBPDatabase<RundgangDB>> | null = null;
 
+/**
+ * Rückmeldungen an die Oberfläche, wenn ein anderer Tab die Datenbank blockiert.
+ * Unter file:// teilen sich ALLE lokal geöffneten HTML-Dateien denselben Speicher – eine ältere
+ * rundgang.html in einem anderen Tab verhindert dann die Aktualisierung der Datenbank.
+ */
+export const dbEvents = {
+  /** Diese Seite wartet, weil ein anderer Tab (ältere Version) die Datenbank offen hält. */
+  onBlocked: () => {},
+  /** Die Datenbank ist jetzt bereit (nach onBlocked). */
+  onReady: () => {},
+  /** Ein anderer Tab (neuere Version) möchte die Datenbank aktualisieren; wir haben sie geschlossen. */
+  onVersionChange: () => {},
+};
+
 export function db(): Promise<IDBPDatabase<RundgangDB>> {
   if (!dbPromise) {
     dbPromise = openDB<RundgangDB>('rundgang', 2, {
@@ -38,7 +52,26 @@ export function db(): Promise<IDBPDatabase<RundgangDB>> {
         }
         if (oldVersion < 2) d.createObjectStore('links');
       },
+      blocked() {
+        dbEvents.onBlocked();
+      },
+      blocking() {
+        // Neuere Version in einem anderen Tab: Verbindung freigeben, damit sie nicht hängen bleibt
+        void dbPromise?.then((d) => d.close());
+        dbPromise = null;
+        dbEvents.onVersionChange();
+      },
+      terminated() {
+        dbPromise = null;
+      },
     });
+    const p = dbPromise;
+    p.then(
+      () => dbEvents.onReady(),
+      () => {
+        if (dbPromise === p) dbPromise = null;
+      },
+    );
   }
   return dbPromise;
 }

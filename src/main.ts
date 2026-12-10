@@ -4,7 +4,7 @@
 import './styles/app.css';
 import type { TourDoc } from './core/model';
 import { createTour } from './core/tour';
-import { collectGarbage, deleteTour, findTourByLocation, getFileLink, getTour, requestPersistence, saveTour } from './services/db';
+import { collectGarbage, dbEvents, deleteTour, findTourByLocation, getFileLink, getTour, requestPersistence, saveTour } from './services/db';
 import { fileStatus, linkOpenedFile, pickProjectFile, saveProjectFile } from './services/project-file';
 import { readTourZip, storeImportedTour } from './services/zip';
 import { confirmDialog, formatBytes, h, modal, progressOverlay, promptDialog, toast } from './ui/dom';
@@ -23,7 +23,44 @@ class App {
       h('div', { class: 'rg-drop-card' }, h('h2', {}, 'Ziehe deine 360°-Fotos hierher'), h('p', {}, 'Loslassen zum Hinzufügen · Projektdatei (.zip) = Projekt öffnen')));
     document.body.append(this.dropOverlay);
     this.bindDrop();
-    window.addEventListener('beforeunload', () => this.editor?.destroy());
+    // pagehide statt beforeunload: sonst wird die Warnung «ungesicherte Änderungen» entfernt, bevor sie greift
+    window.addEventListener('pagehide', () => this.editor?.destroy());
+    this.bindDbEvents();
+  }
+
+  /** Hinweis, wenn ein anderer Tab mit dem Rundgang-Tool die Datenbank blockiert. */
+  private bindDbEvents() {
+    let banner: HTMLElement | null = null;
+    const show = (title: string, text: string, reload: boolean) => {
+      banner?.remove();
+      banner = h('div', { class: 'rg-progress-overlay rg-db-blocked', role: 'alertdialog', 'aria-live': 'assertive' },
+        h('div', { class: 'rg-progress-card' },
+          h('h2', {}, title),
+          h('p', {}, text),
+          reload ? h('button', { type: 'button', class: 'rg-btn rg-btn-primary', onclick: () => location.reload() }, 'Seite neu laden') : null,
+        ));
+      document.body.append(banner);
+    };
+    dbEvents.onBlocked = () =>
+      show(
+        'Bitte andere Tabs schliessen',
+        'Das Rundgang-Tool ist noch in einem anderen Tab oder Fenster geöffnet (vermutlich eine ältere Version). ' +
+          'Bitte diesen Tab bzw. dieses Fenster schliessen – danach geht es hier automatisch weiter. Deine Daten bleiben erhalten.',
+        false,
+      );
+    dbEvents.onReady = () => {
+      banner?.remove();
+      banner = null;
+    };
+    dbEvents.onVersionChange = () => {
+      this.editor?.destroy();
+      this.editor = null;
+      show(
+        'Neuere Version geöffnet',
+        'In einem anderen Tab wurde eine neuere Version des Rundgang-Tools geöffnet. Bitte diesen Tab schliessen und dort weiterarbeiten – oder diese Seite neu laden.',
+        true,
+      );
+    };
   }
 
   async start() {
