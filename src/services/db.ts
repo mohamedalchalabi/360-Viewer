@@ -2,24 +2,41 @@
  * Lokale Speicherung in IndexedDB. Nichts verlässt das Gerät.
  *  - "tours": TourDoc je Rundgang (Schlüssel = tour.id)
  *  - "files": Bilder als Blob (Schlüssel = "<tourId>/<pfad>")
+ *  - "links": Verknüpfung eines Rundgangs mit seiner Projektdatei (.zip) auf dem PC
  */
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type { TourDoc } from '../core/model';
 import { referencedFiles } from '../core/tour';
 
+/** Wo und wann ein Rundgang zuletzt als Projektdatei gespeichert bzw. geöffnet wurde. */
+export interface FileLink {
+  /** Dateiname, z. B. «Technikzentrale UG.zip» */
+  name: string;
+  /** Datei-Handle (nur Chrome/Edge) – erlaubt «Speichern» ohne erneute Dateiauswahl */
+  handle?: FileSystemFileHandle;
+  /** Zeitpunkt des Speicherns */
+  savedAt: string;
+  /** tour.updatedAt, das in der Datei steht → ungesicherte Änderungen erkennen */
+  tourUpdatedAt: string;
+}
+
 interface RundgangDB extends DBSchema {
   tours: { key: string; value: TourDoc };
   files: { key: string; value: Blob };
+  links: { key: string; value: FileLink };
 }
 
 let dbPromise: Promise<IDBPDatabase<RundgangDB>> | null = null;
 
 export function db(): Promise<IDBPDatabase<RundgangDB>> {
   if (!dbPromise) {
-    dbPromise = openDB<RundgangDB>('rundgang', 1, {
-      upgrade(d) {
-        d.createObjectStore('tours');
-        d.createObjectStore('files');
+    dbPromise = openDB<RundgangDB>('rundgang', 2, {
+      upgrade(d, oldVersion) {
+        if (oldVersion < 1) {
+          d.createObjectStore('tours');
+          d.createObjectStore('files');
+        }
+        if (oldVersion < 2) d.createObjectStore('links');
       },
     });
   }
@@ -68,8 +85,9 @@ export async function getFile(tourId: string, path: string): Promise<Blob | unde
 
 export async function deleteTour(id: string): Promise<void> {
   const d = await db();
-  const tx = d.transaction(['tours', 'files'], 'readwrite');
+  const tx = d.transaction(['tours', 'files', 'links'], 'readwrite');
   await tx.objectStore('tours').delete(id);
+  await tx.objectStore('links').delete(id);
   const range = IDBKeyRange.bound(`${id}/`, `${id}/￿`);
   let cursor = await tx.objectStore('files').openCursor(range);
   while (cursor) {
@@ -110,4 +128,23 @@ export async function findTourByLocation(idOrSlug: string): Promise<{ tour: Tour
     if (l) return { tour: t, locationId: l.id };
   }
   return null;
+}
+
+export async function getFileLink(tourId: string): Promise<FileLink | undefined> {
+  return (await db()).get('links', tourId);
+}
+
+export async function setFileLink(tourId: string, link: FileLink): Promise<void> {
+  const d = await db();
+  try {
+    await d.put('links', link, tourId);
+  } catch {
+    // Handle nicht speicherbar (z. B. ältere Browser) → nur Name und Zeitpunkt merken
+    const { handle: _h, ...rest } = link;
+    await d.put('links', rest, tourId);
+  }
+}
+
+export async function deleteFileLink(tourId: string): Promise<void> {
+  await (await db()).delete('links', tourId);
 }

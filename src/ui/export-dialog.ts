@@ -1,18 +1,19 @@
 /** Export-Dialog: Projekt-.zip, Viewer-Paket als .zip oder direkt in einen Ordner. */
 import viewerTemplate from 'virtual:viewer-template';
 import type { TourDoc } from '../core/model';
-import { downloadBlob, exportTourZip, exportViewerZip, safeFileName, writeViewerFolder } from '../services/zip';
-import { formatBytes, h, modal, toast } from './dom';
+import { saveProjectFile } from '../services/project-file';
+import { downloadBlob, exportViewerZip, safeFileName, writeViewerFolder } from '../services/zip';
+import { formatBytes, h, modal, progressOverlay, toast } from './dom';
 
 type DirPicker = (opts?: { mode?: 'readwrite'; id?: string }) => Promise<FileSystemDirectoryHandle>;
 
-export async function openExportDialog(tour: TourDoc): Promise<void> {
+export async function openExportDialog(tour: TourDoc, opts: { saveAs?: () => Promise<void> } = {}): Promise<void> {
   const canFolder = typeof (window as unknown as { showDirectoryPicker?: DirPicker }).showDirectoryPicker === 'function';
   const hasTemplate = !!viewerTemplate;
   const body = h('div', { class: 'rg-export' },
     h('div', { class: 'rg-export-opt' },
-      h('h3', {}, 'Projekt sichern (.zip)'),
-      h('p', {}, 'Alles zum Weiterbearbeiten: tour.json, verkleinerte Bilder und Vorschaubilder. Auf einem anderen PC über «Rundgang importieren» öffnen.'),
+      h('h3', {}, 'Projektdatei (.zip)'),
+      h('p', {}, 'Alles zum Weiterbearbeiten: tour.json, verkleinerte Bilder und Vorschaubilder. Lokal oder im Netzlaufwerk ablegen und später – auch auf einem anderen PC – über «Projekt öffnen (.zip)» laden.'),
     ),
     h('div', { class: 'rg-export-opt' },
       h('h3', {}, 'Viewer-Paket (nur Ansehen)'),
@@ -22,7 +23,7 @@ export async function openExportDialog(tour: TourDoc): Promise<void> {
   );
   const actions = [
     { label: 'Abbrechen', value: 'cancel', variant: 'ghost' as const },
-    { label: 'Projekt (.zip)', value: 'project', variant: 'primary' as const },
+    { label: 'Projekt speichern unter …', value: 'project', variant: 'primary' as const },
   ];
   if (hasTemplate) {
     actions.push({ label: 'Viewer-Paket (.zip)', value: 'viewer', variant: 'primary' as const });
@@ -31,21 +32,27 @@ export async function openExportDialog(tour: TourDoc): Promise<void> {
   const choice = await modal('Exportieren', body, actions);
   if (!choice) return;
 
-  const progress = h('progress', { max: 100, value: 0, 'aria-label': 'Exportfortschritt' });
-  const label = h('p', { class: 'rg-small rg-muted' }, 'Wird vorbereitet …');
-  const box = h('div', { class: 'rg-progress-overlay', role: 'status' }, h('div', { class: 'rg-progress-card' }, h('h2', {}, 'Export läuft …'), progress, label));
-  document.body.append(box);
-  const onProgress = (d: number, t: number, l: string) => {
-    progress.value = t ? Math.round((d / t) * 100) : 0;
-    label.textContent = l;
-  };
+  if (choice === 'project') {
+    if (opts.saveAs) return opts.saveAs();
+    const ov = progressOverlay('Projekt wird gespeichert …');
+    try {
+      const r = await saveProjectFile(tour, true, (d, t, l) => ov.set(d, t, l), () => ov.show());
+      if (r) toast(`Gespeichert: «${r.name}» (${formatBytes(r.size)}).`, 'ok');
+    } catch (e) {
+      toast(`Speichern fehlgeschlagen: ${e instanceof Error ? e.message : e}`, 'error');
+    } finally {
+      ov.remove();
+    }
+    return;
+  }
+
+  const ov = progressOverlay('Export läuft …');
+  ov.show();
+  const box = ov.el;
+  const onProgress = (d: number, t: number, l: string) => ov.set(d, t, l);
   const name = safeFileName(tour.title);
   try {
-    if (choice === 'project') {
-      const blob = await exportTourZip(tour, onProgress);
-      downloadBlob(blob, `${name}.zip`);
-      toast(`Projekt exportiert (${formatBytes(blob.size)}).`, 'ok');
-    } else if (choice === 'viewer') {
+    if (choice === 'viewer') {
       const blob = await exportViewerZip(tour, viewerTemplate, onProgress);
       downloadBlob(blob, `${name} – Viewer.zip`);
       toast(`Viewer-Paket exportiert (${formatBytes(blob.size)}). Entpacken und auf den Webserver legen.`, 'ok', 7000);

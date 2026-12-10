@@ -4,6 +4,7 @@ import { metersPerUnit } from '../core/geo';
 import { newId } from '../core/ids';
 import type { TourDoc, Vec2 } from '../core/model';
 import { createPlan, hasConnection } from '../core/tour';
+import { serpentine } from '../core/layout';
 import { putFile } from '../services/db';
 import { pdfFirstPageToPng, planImage } from '../services/pdf';
 import { PlanView, type PlanTool } from '../plan/plan-view';
@@ -23,6 +24,7 @@ export class PlanPanel {
   private autoInput: HTMLInputElement;
   private autoUnit: HTMLElement;
   private scaleInfo: HTMLElement;
+  private wallInfo: HTMLElement;
   private bgRemove: HTMLButtonElement;
 
   constructor(private ctx: EditorCtx) {
@@ -37,6 +39,7 @@ export class PlanPanel {
       onConnect: (a, b) => this.connect(a, b),
       onConnectionClick: () => this.renderSelection(),
       onWallClick: () => this.renderSelection(),
+      onDeleteSelected: () => this.deleteSelected(),
       onWallAdd: (a, b) =>
         ctx.store.update((t) => {
           const pl = t.plans.find((x) => x.id === this.view.planId);
@@ -83,6 +86,7 @@ export class PlanPanel {
       });
     });
     this.scaleInfo = h('span', { class: 'rg-muted' });
+    this.wallInfo = h('div', { class: 'rg-row rg-wrap rg-wallinfo' });
     const fileInput = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,application/pdf', hidden: true });
     fileInput.addEventListener('change', () => {
       const f = fileInput.files?.[0];
@@ -115,13 +119,14 @@ export class PlanPanel {
       this.hint,
       h('div', { class: 'rg-planwrap' }, this.view.el),
       this.selInfo,
+      this.wallInfo,
+      this.unplaced,
       h('div', { class: 'rg-row rg-wrap rg-auto' },
         button('Auto-Verbinden', () => this.autoConnect(), { icon: 'wand', variant: 'primary', attrs: { title: 'Verbindet nahe Standorte (nur Vorschlag – jede Verbindung kann wieder entfernt werden)' } }),
         h('label', { class: 'rg-label-inline' }, 'max. ', this.autoInput, ' ', this.autoUnit),
         button('Auto-Verbindungen entfernen', () => this.removeAuto(), { variant: 'ghost' }),
       ),
       h('p', { class: 'rg-muted rg-small' }, 'Massstab: ', this.scaleInfo),
-      this.unplaced,
     );
     this.setTool('select');
   }
@@ -129,6 +134,31 @@ export class PlanPanel {
   setTool(t: PlanTool, placeId: string | null = null) {
     this.view.setTool(t, placeId);
     for (const [id, b] of this.toolBtns) b.setAttribute('aria-checked', String(id === t));
+    this.renderWallInfo();
+  }
+
+  /** Löscht die Auswahl im Plan (Wand, Verbindung) bzw. nimmt einen Standort aus dem Plan. */
+  private deleteSelected(): boolean {
+    const s = this.view.selected;
+    if (!s) return false;
+    if (s.kind === 'connection') this.removeConnection(s.id);
+    else if (s.kind === 'wall') this.removeWall(Number(s.id));
+    else if (s.kind === 'location') this.unplace(s.id);
+    return true;
+  }
+
+  private renderWallInfo() {
+    if (!this.wallInfo || !this.ctx.store.loaded) return;
+    const plan = this.ctx.store.plan(this.view.planId);
+    const n = plan?.walls.length ?? 0;
+    const show = n > 0 || this.view.tool === 'wall';
+    this.wallInfo.hidden = !show;
+    if (!show) return;
+    this.wallInfo.replaceChildren(
+      h('span', { class: 'rg-small' }, icon('wall'), ` ${n} ${n === 1 ? 'Wand' : 'Wände'} auf diesem Geschoss`),
+      ...(n ? [button('Letzte Wand entfernen', () => this.removeWall(n - 1), { icon: 'undo', variant: 'ghost', attrs: { class: 'rg-btn rg-btn-ghost rg-btn-sm' } }),
+      button('Alle Wände entfernen', () => void this.removeAllWalls(), { icon: 'trash', variant: 'ghost', attrs: { class: 'rg-btn rg-btn-ghost rg-btn-sm' } })] : []),
+    );
   }
 
   /** Tastenkürzel, wenn der Plan den Fokus hat */
@@ -138,14 +168,7 @@ export class PlanPanel {
       this.setTool('select');
       return true;
     }
-    if (e.key === 'Delete' || e.key === 'Backspace') {
-      const s = this.view.selected;
-      if (!s) return false;
-      if (s.kind === 'connection') this.removeConnection(s.id);
-      else if (s.kind === 'wall') this.removeWall(Number(s.id));
-      else if (s.kind === 'location') this.unplace(s.id);
-      return true;
-    }
+    if (e.key === 'Delete' || e.key === 'Backspace') return this.deleteSelected();
     const map: Record<string, PlanTool> = { v: 'select', c: 'connect', w: 'wall', m: 'scale' };
     const t = map[e.key.toLowerCase()];
     if (t && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -171,6 +194,7 @@ export class PlanPanel {
       this.autoInput.value = String(mpu ? t.settings.autoConnectMaxMeters : t.settings.autoConnectMaxPercent);
     }
     this.autoUnit.textContent = mpu ? 'm' : '% der Planbreite';
+    this.renderWallInfo();
 
     // nicht platzierte Standorte
     const todo = [...t.locations].sort((a, b) => a.order - b.order).filter((l) => !l.position || !l.planId);
@@ -179,6 +203,14 @@ export class PlanPanel {
       todo.length
         ? h('p', { class: 'rg-muted rg-small' }, 'In den Plan ziehen oder anklicken und dann im Plan klicken.')
         : h('p', { class: 'rg-muted rg-small' }, 'Alle Standorte sind platziert.'),
+      ...(todo.length >= 2
+        ? [h('div', { class: 'rg-row rg-wrap' },
+          button(`Alle ${todo.length} automatisch anordnen`, () => this.arrangeUnplaced(), {
+            icon: 'grid',
+            variant: 'ghost',
+            attrs: { title: 'Legt die Standorte in ihrer Reihenfolge als Schlangenlinie in den Plan. Danach verschieben oder direkt «Auto-Verbinden» – praktisch ohne Grundriss.' },
+          }))]
+        : []),
       h('div', { class: 'rg-chips' },
         ...todo.map((l) => {
           const thumb = this.ctx.images.cachedUrl(l.thumb);
@@ -210,7 +242,7 @@ export class PlanPanel {
         );
       }
     } else if (s?.kind === 'wall') {
-      parts.push(h('strong', {}, 'Wand ausgewählt'), button('Entfernen', () => this.removeWall(Number(s.id)), { icon: 'trash', variant: 'danger' }));
+      parts.push(h('strong', {}, 'Wand ausgewählt'), button('Wand löschen', () => this.removeWall(Number(s.id)), { icon: 'trash', variant: 'danger' }));
     } else if (s?.kind === 'location') {
       const l = t.locations.find((x) => x.id === s.id);
       if (l) parts.push(h('span', {}, h('strong', {}, 'Standort: '), l.title), button('Aus Plan entfernen', () => this.unplace(l.id), { variant: 'ghost' }));
@@ -220,6 +252,26 @@ export class PlanPanel {
   }
 
   // ---------- Aktionen ----------
+  /** Legt alle nicht platzierten Standorte der Reihe nach als Schlangenlinie in den Plan. */
+  private arrangeUnplaced() {
+    const plan = this.ctx.store.plan(this.view.planId);
+    if (!plan) return;
+    const todo = [...this.ctx.store.current.locations].sort((a, b) => a.order - b.order).filter((l) => !l.position || !l.planId);
+    const pts = serpentine(todo.length, plan.width, plan.height);
+    this.ctx.store.update((t) => {
+      todo.forEach((l0, i) => {
+        const l = t.locations.find((x) => x.id === l0.id);
+        if (l) {
+          l.planId = plan.id;
+          l.position = pts[i];
+        }
+      });
+    });
+    this.setTool('select');
+    this.view.fit();
+    toast(`${todo.length} Standorte angeordnet. Jetzt verschieben oder «Auto-Verbinden» klicken.`, 'ok', 5000);
+  }
+
   private moveLocation(id: string, p: Vec2, done: boolean) {
     this.ctx.store.update(
       (t) => {
@@ -288,17 +340,29 @@ export class PlanPanel {
   }
 
   private removeConnection(id: string) {
+    this.view.selected = null;
     this.ctx.store.update((t) => {
       t.connections = t.connections.filter((c) => c.id !== id);
     });
-    this.view.selected = null;
   }
 
   private removeWall(i: number) {
+    this.view.selected = null;
     this.ctx.store.update((t) => {
       t.plans.find((p) => p.id === this.view.planId)?.walls.splice(i, 1);
     });
+    toast('Wand entfernt (Strg+Z macht es rückgängig).', 'ok', 2500);
+  }
+
+  private async removeAllWalls() {
+    const n = this.ctx.store.plan(this.view.planId)?.walls.length ?? 0;
+    if (!n) return;
+    if (!(await confirmDialog('Alle Wände entfernen', `Alle ${n} Wände auf diesem Geschoss entfernen? (Strg+Z macht es rückgängig.)`, 'Entfernen', true))) return;
     this.view.selected = null;
+    this.ctx.store.update((t) => {
+      const p = t.plans.find((x) => x.id === this.view.planId);
+      if (p) p.walls = [];
+    });
   }
 
   private autoConnect() {
@@ -426,3 +490,4 @@ export class PlanPanel {
 }
 
 const r1 = (n: number) => Math.round(n * 10) / 10;
+

@@ -60,6 +60,9 @@ export const icons = {
   compass: '<circle cx="12" cy="12" r="9"/><path d="m15 9-2 4-4 2 2-4z"/>',
   play: '<path d="M7 4v16l13-8z"/>',
   image: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 16 5-5 4 4 3-3 6 6"/>',
+  save: '<path d="M5 3h11l4 4v14H4V3z"/><path d="M8 3v5h7V3M8 21v-7h8v7"/>',
+  open: '<path d="M3 19V6h6l2 2h8v3"/><path d="m3 19 3-8h16l-3 8z"/>',
+  grid: '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/>',
 };
 
 export function icon(name: keyof typeof icons, cls = ''): SVGElement {
@@ -158,4 +161,24 @@ export function formatBytes(n: number): string {
   if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
   if (n < 1024 ** 3) return `${(n / 1024 / 1024).toFixed(1)} MB`;
   return `${(n / 1024 ** 3).toFixed(2)} GB`;
+}
+
+/** Fortschrittsanzeige über der ganzen Seite (Export, Import, Speichern). */
+export function progressOverlay(title: string, initial = 'Wird vorbereitet …') {
+  const progress = h('progress', { max: 100, value: 0, 'aria-label': title });
+  const label = h('p', { class: 'rg-small rg-muted' }, initial);
+  const el = h('div', { class: 'rg-progress-overlay', role: 'status' }, h('div', { class: 'rg-progress-card' }, h('h2', {}, title), progress, label));
+  return {
+    el,
+    show() {
+      if (!el.isConnected) document.body.append(el);
+    },
+    set(done: number, total: number, text?: string) {
+      progress.value = total ? Math.round((done / total) * 100) : 0;
+      if (text !== undefined) label.textContent = text;
+    },
+    remove() {
+      el.remove();
+    },
+  };
 }
