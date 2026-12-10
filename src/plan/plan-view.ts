@@ -21,6 +21,8 @@ export interface PlanViewOptions {
   onConnectionClick?(id: string): void;
   onWallAdd?(a: Vec2, b: Vec2): void;
   onWallClick?(index: number): void;
+  /** Löschknopf (×) am ausgewählten Element (Wand oder Verbindung) */
+  onDeleteSelected?(): void;
   onScalePoints?(a: Vec2, b: Vec2): void;
   onPlace?(p: Vec2): void;
   onDropLocation?(id: string, p: Vec2): void;
@@ -38,7 +40,7 @@ export interface LiveView {
 export class PlanView {
   readonly el: HTMLDivElement;
   readonly svg: SVGSVGElement;
-  private layers: Record<'bg' | 'walls' | 'conns' | 'scale' | 'live' | 'locs' | 'draft', SVGGElement>;
+  private layers: Record<'bg' | 'walls' | 'conns' | 'scale' | 'live' | 'locs' | 'draft' | 'ui', SVGGElement>;
   private tour: TourDoc | null = null;
   planId: string | null = null;
   private vb: ViewBox = { x: 0, y: 0, w: 1000, h: 700 };
@@ -66,7 +68,7 @@ export class PlanView {
       this.svg.append(g);
       return g;
     };
-    this.layers = { bg: mk('bg'), walls: mk('walls'), conns: mk('conns'), scale: mk('scale'), live: mk('live'), locs: mk('locs'), draft: mk('draft') };
+    this.layers = { bg: mk('bg'), walls: mk('walls'), conns: mk('conns'), scale: mk('scale'), live: mk('live'), locs: mk('locs'), draft: mk('draft'), ui: mk('ui') };
     this.el.append(this.svg);
     this.bindPointer();
     this.resizeObs = new ResizeObserver(() => this.render());
@@ -105,9 +107,9 @@ export class PlanView {
     this.cancelDraft();
     this.el.dataset.tool = tool;
     const hints: Record<PlanTool, string> = {
-      select: 'Standorte ziehen. Shift + Ziehen von Punkt zu Punkt verbindet. Klick auf eine Linie wählt sie aus (Entf löscht).',
+      select: 'Standorte ziehen. Shift + Ziehen von Punkt zu Punkt verbindet. Klick auf eine Verbindung oder Wand wählt sie aus – mit × oder Entf löschen.',
       connect: 'Ersten Standort anklicken, dann den zweiten. Esc bricht ab.',
-      wall: 'Wand zeichnen: Anfangs- und Endpunkt anklicken. Wände verhindern Auto-Verbindungen.',
+      wall: 'Wand zeichnen: Anfangs- und Endpunkt anklicken (rastet an Wandenden ein). Bestehende Wand anklicken wählt sie aus – mit × oder Entf löschen. Wände verhindern Auto-Verbindungen.',
       scale: 'Massstab: zwei Punkte mit bekannter Distanz anklicken.',
       place: 'Klicke in den Plan, um den Standort zu platzieren.',
     };
@@ -293,7 +295,68 @@ export class PlanView {
       g.append(title);
       locs.append(g);
     });
+    this.renderDeleteHandle();
     this.renderLive();
+  }
+
+  /** Mitte der ausgewählten Wand/Verbindung (für den Löschknopf) */
+  private selectedMid(): Vec2 | null {
+    const s = this.selected;
+    const p = this.plan;
+    if (!s || !p || !this.opts.editable) return null;
+    if (s.kind === 'wall') {
+      const w = p.walls[Number(s.id)];
+      return w ? { x: (w[0][0] + w[1][0]) / 2, y: (w[0][1] + w[1][1]) / 2 } : null;
+    }
+    if (s.kind === 'connection') {
+      const c = this.tour?.connections.find((x) => x.id === s.id);
+      const a = this.tour?.locations.find((l) => l.id === c?.a);
+      const b = this.tour?.locations.find((l) => l.id === c?.b);
+      if (!a?.position || !b?.position || a.planId !== p.id || b.planId !== p.id) return null;
+      return { x: (a.position.x + b.position.x) / 2, y: (a.position.y + b.position.y) / 2 };
+    }
+    return null;
+  }
+
+  private renderDeleteHandle() {
+    const ui = this.layers.ui;
+    ui.replaceChildren();
+    const m = this.selectedMid();
+    if (!m || !this.opts.onDeleteSelected) return;
+    const what = this.selected!.kind === 'wall' ? 'Wand' : 'Verbindung';
+    const g = svgEl('g', {
+      class: 'del-handle',
+      transform: `translate(${m.x} ${m.y}) scale(${this.upp})`,
+      'data-del': '1',
+      tabindex: 0,
+      role: 'button',
+      'aria-label': `Ausgewählte ${what} löschen`,
+    });
+    g.append(svgEl('circle', { r: 12 }), svgEl('path', { d: 'M-4.5 -4.5 L4.5 4.5 M4.5 -4.5 L-4.5 4.5' }), svgEl('title', {}, `${what} löschen (Entf)`));
+    g.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        this.opts.onDeleteSelected?.();
+      }
+    });
+    ui.append(g);
+  }
+
+  /** Rastet auf ein nahes Wandende ein, damit Wände sauber aneinander anschliessen. */
+  private snapToWallEnd(p: Vec2): { p: Vec2; snapped: boolean } {
+    const walls = this.plan?.walls ?? [];
+    const tol = 10 * this.upp;
+    let best: Vec2 | null = null;
+    let bd = tol;
+    for (const w of walls)
+      for (const e of w) {
+        const d = Math.hypot(e[0] - p.x, e[1] - p.y);
+        if (d <= bd) {
+          bd = d;
+          best = { x: e[0], y: e[1] };
+        }
+      }
+    return best ? { p: best, snapped: true } : { p, snapped: false };
   }
 
   private renderLive() {
@@ -347,6 +410,11 @@ export class PlanView {
       }
       if (e.button !== 0) return;
       const target = e.target as Element;
+      if (this.opts.editable && target.closest('[data-del]')) {
+        e.preventDefault();
+        this.opts.onDeleteSelected?.();
+        return;
+      }
       const locEl = target.closest('[data-loc]') as SVGGElement | null;
       const p = this.toPlan(e.clientX, e.clientY);
       svg.setPointerCapture(e.pointerId);
@@ -372,7 +440,8 @@ export class PlanView {
       }
       // Vorschau beim Zeichnen
       if (!drag && this.pendingPoint && (this.tool === 'wall' || this.tool === 'scale')) {
-        const p = this.toPlan(e.clientX, e.clientY);
+        let p = this.toPlan(e.clientX, e.clientY);
+        if (this.tool === 'wall') p = this.snapToWallEnd(p).p;
         this.drawDraft(this.pendingPoint, p);
       }
       if (!drag && this.tool === 'connect' && this.pendingLoc) {
@@ -475,12 +544,14 @@ export class PlanView {
   }
 
   private click(e: PointerEvent, p: Vec2) {
+    // Wegen setPointerCapture ist e.target beim pointerup immer das SVG → Element unter dem Zeiger suchen
+    const under = document.elementFromPoint(e.clientX, e.clientY);
+    const target = (under && this.svg.contains(under) ? under : (e.target as Element)) as Element;
     if (!this.opts.editable) {
-      const hit = (e.target as Element).closest('[data-loc]') as SVGGElement | null;
+      const hit = target.closest('[data-loc]') as SVGGElement | null;
       if (hit) this.opts.onLocationClick?.(hit.dataset.loc!);
       return;
     }
-    const target = e.target as Element;
     switch (this.tool) {
       case 'select': {
         const conn = target.closest('[data-conn]') as SVGElement | null;
@@ -504,7 +575,24 @@ export class PlanView {
         break;
       case 'wall':
       case 'scale': {
-        const q = this.clampToPlan(p);
+        let q = this.clampToPlan(p);
+        if (this.tool === 'wall') {
+          const snap = this.snapToWallEnd(q);
+          q = snap.p;
+          // Klick auf eine bestehende Wand (nicht auf ihr Ende) → auswählen statt neu zeichnen
+          const wallEl = target.closest('[data-wall]') as SVGElement | null;
+          if (!this.pendingPoint && wallEl && !snap.snapped) {
+            this.selected = { kind: 'wall', id: wallEl.dataset.wall! };
+            this.opts.onWallClick?.(Number(wallEl.dataset.wall));
+            this.render();
+            return;
+          }
+          if (this.selected) {
+            this.selected = null;
+            this.opts.onWallClick?.(-1);
+            this.render();
+          }
+        }
         if (!this.pendingPoint) {
           this.pendingPoint = q;
           this.drawDraft(q, q);

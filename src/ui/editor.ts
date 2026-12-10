@@ -5,13 +5,14 @@
 import { newId } from '../core/ids';
 import { yawToBearing } from '../core/geo';
 import type { TourDoc, ViewPosition } from '../core/model';
-import { saveTour } from '../services/db';
+import { getFileLink, saveTour, type FileLink } from '../services/db';
+import { fileStatus, saveProjectFile } from '../services/project-file';
 import { ImageCache } from '../services/image-cache';
 import { ImportQueue } from '../services/import';
 import { TourStore } from '../store/store';
 import { ViewerShell } from '../viewer/viewer-shell';
 import type { EditorCtx, TabId } from './context';
-import { button, confirmDialog, debounce, h, icon, iconButton, modal, safeUrl, toast } from './dom';
+import { button, confirmDialog, debounce, formatBytes, h, icon, iconButton, modal, progressOverlay, safeUrl, toast } from './dom';
 import { openExportDialog } from './export-dialog';
 import { LocationPanel } from './panel-location';
 import { LocationsPanel } from './panel-locations';
@@ -39,6 +40,16 @@ export class Editor implements EditorCtx {
   private locationPanel: LocationPanel;
   private side: HTMLElement;
   private saveState: HTMLElement;
+  private fileState: HTMLElement;
+  private saveBtn: HTMLButtonElement;
+  private fileLink: FileLink | undefined;
+  private savingFile = false;
+  private beforeUnload = (e: BeforeUnloadEvent) => {
+    if (this.hasUnsavedFileChanges()) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  };
   private undoBtn: HTMLButtonElement;
   private redoBtn: HTMLButtonElement;
   private titleInput: HTMLInputElement;
@@ -91,7 +102,12 @@ export class Editor implements EditorCtx {
       this.store.update((t) => (t.title = v));
     });
     this.titleInput.addEventListener('keydown', (e) => e.key === 'Enter' && this.titleInput.blur());
-    this.saveState = h('span', { class: 'rg-savestate', 'aria-live': 'polite' }, 'Gespeichert');
+    this.saveState = h('span', { class: 'rg-savestate', title: 'Zwischenspeicher im Browser dieses Geräts' }, 'Im Browser gesichert');
+    this.fileState = h('span', { class: 'rg-filestate', 'aria-live': 'polite' });
+    this.saveBtn = button('Speichern', () => void this.saveFile(false), {
+      icon: 'save',
+      attrs: { class: 'rg-btn rg-btn-save', title: 'Projekt als .zip-Datei auf diesem PC bzw. im Netzlaufwerk speichern (Strg+S)' },
+    });
     this.undoBtn = iconButton('undo', 'Rückgängig (Strg+Z)', () => this.store.undo());
     this.redoBtn = iconButton('redo', 'Wiederholen (Strg+Y)', () => this.store.redo());
     this.fileInput = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, hidden: true });
@@ -108,13 +124,18 @@ export class Editor implements EditorCtx {
     }
     const header = h('header', { class: 'rg-topbar' },
       h('button', { type: 'button', class: 'rg-btn rg-btn-ghost', title: 'Zur Übersicht aller Rundgänge', onclick: () => this.app.showProjects() }, icon('folder'), h('span', { class: 'rg-hide-sm' }, 'Rundgänge')),
-      h('div', { class: 'rg-titlewrap' }, this.titleInput, h('span', { class: 'rg-edit-only' }, this.saveState)),
+      h('div', { class: 'rg-titlewrap' }, this.titleInput, h('span', { class: 'rg-edit-only rg-states' }, this.fileState, this.saveState)),
       h('div', { class: 'rg-spacer' }),
       h('div', { class: 'rg-edit-only rg-row' },
         this.undoBtn, this.redoBtn,
-        button('Bilder hinzufügen', () => this.pickFiles(), { icon: 'plus', attrs: { class: 'rg-btn rg-hide-sm' } }),
-        button('Exportieren', () => void openExportDialog(this.store.current), { icon: 'download', variant: 'ghost' }),
+        button('Bilder hinzufügen', () => this.pickFiles(), { icon: 'plus', attrs: { class: 'rg-btn rg-hide-sm rg-btn-compact', 'aria-label': 'Bilder hinzufügen', title: 'Bilder hinzufügen' } }),
+        button('Exportieren', () => void openExportDialog(this.store.current, { saveAs: () => this.saveFile(true) }), {
+          icon: 'download',
+          variant: 'ghost',
+          attrs: { class: 'rg-btn rg-btn-ghost rg-btn-compact', 'aria-label': 'Exportieren', title: 'Exportieren: Viewer-Paket oder «Speichern unter …»' },
+        }),
       ),
+      this.saveBtn,
       modeSwitch,
       this.fileInput,
     );
@@ -155,6 +176,11 @@ export class Editor implements EditorCtx {
 
     this.unsub.push(this.store.subscribe((t, prev, source, origin) => this.onChange(t, prev, source, origin)));
     window.addEventListener('keydown', this.keyHandler);
+    window.addEventListener('beforeunload', this.beforeUnload);
+    void getFileLink(tour.id).then((l) => {
+      this.fileLink = l;
+      this.refreshFileState();
+    });
     this.selectTab(tour.locations.length ? 'standorte' : 'standorte');
     this.store.load(tour);
     this.shell.setEditMode(this.mode === 'edit');
@@ -163,6 +189,7 @@ export class Editor implements EditorCtx {
   destroy() {
     this.saving.flush();
     window.removeEventListener('keydown', this.keyHandler);
+    window.removeEventListener('beforeunload', this.beforeUnload);
     this.unsub.forEach((u) => u());
     this.shell.destroy();
     this.planPanel.view.destroy();
@@ -330,12 +357,57 @@ export class Editor implements EditorCtx {
       this.saveState.textContent = 'Speichert …';
       this.saving(t);
     }
+    this.refreshFileState();
+  }
+
+  // ---------- Projektdatei ----------
+  hasUnsavedFileChanges(): boolean {
+    const t = this.store.current;
+    if (!t.locations.length) return false;
+    return fileStatus(t, this.fileLink).dirty;
+  }
+
+  private refreshFileState() {
+    const st = fileStatus(this.store.current, this.fileLink);
+    this.fileState.textContent = st.text;
+    this.fileState.title = st.text;
+    this.fileState.classList.toggle('dirty', st.dirty && this.store.current.locations.length > 0);
+    this.saveBtn.classList.toggle('dirty', st.dirty);
+    this.saveBtn.title = (this.fileLink?.handle ? `In «${this.fileLink.name}» speichern` : 'Projekt als .zip-Datei auf diesem PC bzw. im Netzlaufwerk speichern') + ' (Strg+S)';
+  }
+
+  /** Speichert das Projekt als .zip-Datei (Strg+S). saveAs fragt immer nach Ort und Namen. */
+  async saveFile(saveAs: boolean): Promise<void> {
+    if (this.savingFile) return;
+    this.savingFile = true;
+    this.saving.flush();
+    const ov = progressOverlay('Projekt wird gespeichert …');
+    try {
+      const res = await saveProjectFile(this.store.current, saveAs, (d, t, l) => ov.set(d, t, l), () => ov.show());
+      if (!res) return;
+      this.fileLink = await getFileLink(this.tourId);
+      if (res.kind === 'file') toast(`Gespeichert in «${res.name}» (${formatBytes(res.size)}).`, 'ok');
+      else {
+        toast(
+          `«${res.name}» (${formatBytes(res.size)}) wurde in den Download-Ordner gespeichert. ` +
+            'Verschiebe die Datei in deinen Projektordner. Später über «Projekt öffnen (.zip)» wieder laden.',
+          'ok',
+          9000,
+        );
+      }
+    } catch (e) {
+      toast(`Speichern fehlgeschlagen: ${e instanceof Error ? e.message : e}`, 'error', 8000);
+    } finally {
+      ov.remove();
+      this.savingFile = false;
+      this.refreshFileState();
+    }
   }
 
   private async persist(t: TourDoc) {
     try {
       await saveTour(t);
-      this.saveState.textContent = 'Gespeichert';
+      this.saveState.textContent = 'Im Browser gesichert';
     } catch (e) {
       this.saveState.textContent = 'Nicht gespeichert!';
       toast(`Speichern fehlgeschlagen: ${e instanceof Error ? e.message : e}. Ist der Speicher voll?`, 'error');
@@ -371,6 +443,11 @@ export class Editor implements EditorCtx {
     const target = e.target as HTMLElement;
     const typing = target.closest('input, textarea, select, [contenteditable="true"]');
     if (document.querySelector('dialog[open]')) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      if (this.store.current.locations.length || this.fileLink) void this.saveFile(e.shiftKey);
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && !typing && this.mode === 'edit') {
       const k = e.key.toLowerCase();
       if (k === 'z' && !e.shiftKey) {

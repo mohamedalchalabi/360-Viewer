@@ -4,9 +4,10 @@
 import './styles/app.css';
 import type { TourDoc } from './core/model';
 import { createTour } from './core/tour';
-import { collectGarbage, deleteTour, findTourByLocation, getTour, requestPersistence, saveTour } from './services/db';
+import { collectGarbage, deleteTour, findTourByLocation, getFileLink, getTour, requestPersistence, saveTour } from './services/db';
+import { fileStatus, linkOpenedFile, pickProjectFile, saveProjectFile } from './services/project-file';
 import { readTourZip, storeImportedTour } from './services/zip';
-import { confirmDialog, h, modal, promptDialog, toast } from './ui/dom';
+import { confirmDialog, formatBytes, h, modal, progressOverlay, promptDialog, toast } from './ui/dom';
 import { Editor, type Mode } from './ui/editor';
 import { openExportDialog } from './ui/export-dialog';
 import { ProjectList } from './ui/project-list';
@@ -19,7 +20,7 @@ class App {
 
   constructor() {
     this.dropOverlay = h('div', { class: 'rg-drop-overlay', hidden: true, 'aria-hidden': 'true' },
-      h('div', { class: 'rg-drop-card' }, h('h2', {}, 'Ziehe deine 360°-Fotos hierher'), h('p', {}, 'Loslassen zum Hinzufügen · .zip-Datei = Rundgang importieren')));
+      h('div', { class: 'rg-drop-card' }, h('h2', {}, 'Ziehe deine 360°-Fotos hierher'), h('p', {}, 'Loslassen zum Hinzufügen · Projektdatei (.zip) = Projekt öffnen')));
     document.body.append(this.dropOverlay);
     this.bindDrop();
     window.addEventListener('beforeunload', () => this.editor?.destroy());
@@ -52,7 +53,7 @@ class App {
     this.list = new ProjectList({
       open: (id) => void this.openTour(id),
       create: () => void this.createTour(),
-      importZip: () => this.pickZip(),
+      importZip: () => void this.pickZip(),
       pickImagesForNew: () => this.pickImages(async (files) => this.newTourWithImages(files)),
       rename: async (t) => {
         const name = await promptDialog('Rundgang umbenennen', 'Neuer Name', t.title);
@@ -61,8 +62,24 @@ class App {
           await this.list?.render();
         }
       },
+      saveFile: async (t) => {
+        const ov = progressOverlay('Projekt wird gespeichert …');
+        try {
+          const r = await saveProjectFile(t, false, (d, n, l) => ov.set(d, n, l), () => ov.show());
+          if (r) toast(`Gespeichert: «${r.name}» (${formatBytes(r.size)}).`, 'ok');
+        } catch (e) {
+          toast(`Speichern fehlgeschlagen: ${e instanceof Error ? e.message : e}`, 'error');
+        } finally {
+          ov.remove();
+          await this.list?.render();
+        }
+      },
       remove: async (t) => {
-        if (await confirmDialog('Rundgang löschen', `«${t.title}» mit allen ${t.locations.length} Bildern endgültig aus diesem Browser löschen? Dies kann nicht rückgängig gemacht werden. Tipp: vorher exportieren.`, 'Endgültig löschen', true)) {
+        const st = fileStatus(t, await getFileLink(t.id));
+        const hint = st.dirty
+          ? 'Achtung: Der aktuelle Stand ist nicht als Projektdatei gespeichert – vorher «Speichern» wählen, sonst ist er verloren.'
+          : 'Die gespeicherte Projektdatei (.zip) auf dem PC bleibt erhalten und kann wieder geöffnet werden.';
+        if (await confirmDialog('Rundgang aus dem Browser entfernen', `«${t.title}» mit allen ${t.locations.length} Bildern aus diesem Browser löschen? ${hint}`, 'Entfernen', true)) {
           await deleteTour(t.id);
           await this.list?.render();
           toast('Rundgang gelöscht.', 'ok');
@@ -120,16 +137,13 @@ class App {
     input.click();
   }
 
-  private pickZip() {
-    const input = h('input', { type: 'file', accept: '.zip,application/zip' });
-    input.addEventListener('change', () => {
-      const f = input.files?.[0];
-      if (f) void this.importZip(f);
-    });
-    input.click();
+  private async pickZip() {
+    const r = await pickProjectFile();
+    if (r) await this.importZip(r.file, r.handle);
   }
 
-  async importZip(file: File) {
+  /** Öffnet eine Projektdatei (.zip). Mit Handle schreibt «Speichern» später wieder in dieselbe Datei. */
+  async importZip(file: File, handle?: FileSystemFileHandle) {
     const progress = h('progress', { max: 100, value: 0, 'aria-label': 'Importfortschritt' });
     const label = h('p', { class: 'rg-small rg-muted' }, file.name);
     const box = h('div', { class: 'rg-progress-overlay', role: 'status' }, h('div', { class: 'rg-progress-card' }, h('h2', {}, 'Import läuft …'), progress, label));
@@ -140,10 +154,16 @@ class App {
       const existing = await getTour(tour.id);
       if (existing) {
         box.hidden = true;
-        const r = await modal('Rundgang existiert bereits', h('p', {}, `«${existing.title}» ist in diesem Browser bereits vorhanden (zuletzt geändert ${new Date(existing.updatedAt).toLocaleString('de-CH')}). Ersetzen oder als Kopie importieren?`), [
+        const same = existing.updatedAt === tour.updatedAt;
+        const st = fileStatus(existing, await getFileLink(existing.id));
+        const msg = same
+          ? `«${existing.title}» ist in diesem Browser bereits im selben Stand vorhanden.`
+          : `«${existing.title}» ist in diesem Browser bereits vorhanden (Browser: geändert ${new Date(existing.updatedAt).toLocaleString('de-CH')}, Datei: ${new Date(tour.updatedAt).toLocaleString('de-CH')}).` +
+            (st.dirty ? ' Achtung: Der Stand im Browser enthält ungesicherte Änderungen.' : '');
+        const r = await modal('Rundgang ist schon vorhanden', h('p', {}, msg, ' Durch den Stand aus der Datei ersetzen oder als Kopie öffnen?'), [
           { label: 'Abbrechen', value: 'cancel', variant: 'ghost' },
-          { label: 'Als Kopie', value: 'copy' },
-          { label: 'Ersetzen', value: 'replace', variant: 'danger' },
+          { label: 'Als Kopie öffnen', value: 'copy' },
+          { label: 'Durch Datei ersetzen', value: 'replace', variant: same ? 'primary' : 'danger' },
         ]);
         box.hidden = false;
         if (!r) return;
@@ -154,7 +174,9 @@ class App {
         }
       }
       const stored = await storeImportedTour(tour, files, asCopy, (d, t) => (progress.value = 80 + Math.round((d / Math.max(1, t)) * 20)));
-      toast(`«${stored.title}» importiert (${stored.locations.length} Standorte).`, 'ok');
+      // Original (nicht Kopie) mit der Datei verknüpfen → «Speichern» aktualisiert sie
+      if (!asCopy) await linkOpenedFile(stored, file.name, handle);
+      toast(`«${stored.title}» geöffnet (${stored.locations.length} Standorte).`, 'ok');
       await this.openTour(stored.id);
     } catch (e) {
       toast(`Import fehlgeschlagen: ${e instanceof Error ? e.message : e}`, 'error');
@@ -189,9 +211,18 @@ class App {
       this.dropOverlay.hidden = true;
       const files = [...(e.dataTransfer?.files ?? [])];
       const zip = files.find((f) => /\.zip$/i.test(f.name));
+      // Chrome/Edge: Handle der abgelegten .zip holen, damit «Speichern» in dieselbe Datei schreibt
+      const zipItem = zip ? [...(e.dataTransfer?.items ?? [])].find((it) => it.kind === 'file' && it.getAsFile()?.name === zip.name) : undefined;
+      const handleP = (zipItem as DataTransferItem & { getAsFileSystemHandle?: () => Promise<FileSystemHandle | null> })?.getAsFileSystemHandle?.();
+      if (zip) {
+        void (async () => {
+          const hd = await handleP?.catch(() => null);
+          await this.importZip(zip, hd?.kind === 'file' ? (hd as FileSystemFileHandle) : undefined);
+        })();
+        return;
+      }
       const images = files.filter((f) => /\.(jpe?g|png|webp)$/i.test(f.name) || f.type.startsWith('image/'));
-      if (zip) void this.importZip(zip);
-      else if (images.length) {
+      if (images.length) {
         if (this.editor) void this.editor.addFiles(images);
         else void this.newTourWithImages(images);
       } else toast('Nur Bilder (JPG, PNG, WebP) oder eine Rundgang-.zip können hier abgelegt werden.', 'warn');

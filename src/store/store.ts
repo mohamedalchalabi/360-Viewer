@@ -23,6 +23,11 @@ export class TourStore {
   private listeners = new Set<ChangeListener>();
   readonly history = new History<TourDoc>(100);
 
+  /** true, sobald ein Rundgang geladen ist */
+  get loaded(): boolean {
+    return !!this.tour;
+  }
+
   get current(): TourDoc {
     if (!this.tour) throw new Error('Kein Rundgang geöffnet');
     return this.tour;

@@ -2,7 +2,7 @@
 import { compareByCaptureThenName } from '../core/tour';
 import type { TourDoc } from '../core/model';
 import type { ImportJob } from '../services/import';
-import { button, h, icon, iconButton } from './dom';
+import { button, h, icon, iconButton, promptDialog, toast } from './dom';
 import type { EditorCtx } from './context';
 
 export class LocationsPanel {
@@ -21,6 +21,7 @@ export class LocationsPanel {
       h('div', { class: 'rg-panel-toolbar' },
         button('Bilder hinzufügen', () => ctx.pickFiles(), { icon: 'plus', variant: 'primary' }),
         button('Nach Aufnahmezeit sortieren', () => this.sort(), { icon: 'layers', variant: 'ghost', attrs: { title: 'Nach Aufnahmezeit, danach nach Dateiname sortieren' } }),
+        button('Nummerieren …', () => void this.numberAll(), { icon: 'edit', variant: 'ghost', attrs: { title: 'Allen Standorten fortlaufende Titel geben, z. B. «UG Technik 01», «UG Technik 02» … (ersetzt Kamera-Dateinamen)' } }),
       ),
       this.jobsEl,
       h('h2', { class: 'rg-h2' }, 'Standorte ', this.countEl),
@@ -34,6 +35,26 @@ export class LocationsPanel {
       t.locations.sort(compareByCaptureThenName);
       t.locations.forEach((l, i) => (l.order = i));
     });
+  }
+
+  private async numberAll() {
+    const n = this.ctx.store.current.locations.length;
+    if (!n) return;
+    const prefix = await promptDialog(
+      'Standorte nummerieren',
+      `Alle ${n} Standorte erhalten in ihrer aktuellen Reihenfolge fortlaufende Titel. Bezeichnung (z. B. «UG Technik»):`,
+      'Standort',
+    );
+    if (prefix === null) return;
+    const p = prefix.trim();
+    const digits = String(n).length < 2 ? 2 : String(n).length;
+    this.ctx.store.update((t) => {
+      [...t.locations].sort((a, b) => a.order - b.order).forEach((l, i) => {
+        const num = String(i + 1).padStart(digits, '0');
+        l.title = p ? `${p} ${num}` : num;
+      });
+    });
+    toast(`${n} Standorte umbenannt (Strg+Z macht es rückgängig). Einzelne Titel kannst du in der Liste anpassen.`, 'ok', 5000);
   }
 
   private renderJobs(jobs: ImportJob[]) {
